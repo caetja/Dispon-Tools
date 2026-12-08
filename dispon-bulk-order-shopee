@@ -13,8 +13,8 @@
 // @grant        GM_addValueChangeListener
 // @grant        unsafeWindow
 // @run-at       document-end
-// @updateURL    https://raw.githubusercontent.com/caetja/Dispon-Tools/main/dispon-bulk-order.user.js
-// @downloadURL  https://raw.githubusercontent.com/caetja/Dispon-Tools/main/dispon-bulk-order.user.js
+// @updateURL    https://raw.githubusercontent.com/caetja/Dispon-Tools/main/dispon-bulk-order-shopee.user.js
+// @downloadURL  https://raw.githubusercontent.com/caetja/Dispon-Tools/main/dispon-bulk-order-shopee.user.js
 // ==/UserScript==
 
 (function () {
