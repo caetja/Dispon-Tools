@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         DISPON TikTok Campaign Update
 // @namespace    https://seller-id.tokopedia.com/
-// @version      1.5
-// @description  Auto withdraw semua produk status Disetujui (mode 20/halaman + auto-retry) · made by catja
+// @version      1.6
+// @description  Auto withdraw semua produk status Disetujui (fast polling + smart retry) · made by catja
 // @author       catja
 // @match        *://seller-id.tokopedia.com/promotion/campaign/detail/*
 // @grant        GM_addStyle
@@ -266,7 +266,15 @@
     });
   }
 
-  async function waitForCondition(fn, timeoutMs = 8000, intervalMs = 250) {
+  function formatDuration(ms) {
+    const sec = Math.max(0, Math.round(ms / 1000));
+    if (sec < 60) return `${sec}d`;
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}m ${s}d`;
+  }
+
+  async function waitForCondition(fn, timeoutMs = 3000, intervalMs = 150) {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
       const res = fn();
@@ -292,17 +300,17 @@
 
           <div class="dtc-info-box">
             <strong>Fungsi 1 — Auto Withdraw Semua PID "Disetujui"</strong><br/>
-            Jalan per batch sesuai tampilan halaman (20/halaman), tunggu banner proses selesai, centang <b>Select All</b>, klik <b>Penarikan Massal → Oke</b>.
+            Set dulu ke <b>100/halaman</b> di Seller Center kalau mau ngebut. Mode v1.6 pakai <i>fast polling</i> &amp; <i>smart retry</i> biar gak buang waktu nunggu modal/banner.
           </div>
 
           <div class="dtc-field-row">
-            <label for="dtc-delay">Jeda per batch (ms)</label>
-            <input id="dtc-delay" class="dtc-input" type="number" min="2500" step="500" value="3500" />
+            <label for="dtc-delay">Jeda minimal batch (ms)</label>
+            <input id="dtc-delay" class="dtc-input" type="number" min="1000" step="500" value="1500" />
           </div>
 
           <div class="dtc-field-row">
             <label for="dtc-retries">Max retry per batch</label>
-            <input id="dtc-retries" class="dtc-input" type="number" min="1" max="15" value="8" />
+            <input id="dtc-retries" class="dtc-input" type="number" min="1" max="15" value="5" />
           </div>
 
           <div id="dtc-progress-wrap" class="dtc-progress-wrap">
@@ -391,15 +399,16 @@
       startBtn.disabled = true;
       stopBtn.style.display = "block";
 
-      const delayMs = Math.max(2500, Number(delayInput.value) || 3500);
-      const maxRetries = Math.max(1, Math.min(15, Number(retriesInput.value) || 8));
+      const minDelayMs = Math.max(1000, Number(delayInput.value) || 1500);
+      const maxRetries = Math.max(1, Math.min(15, Number(retriesInput.value) || 5));
+      const startedAt = Date.now();
 
       try {
         const approvedTab = findApprovedTab();
         if (approvedTab) {
           fireClick(approvedTab);
           appendLog(logEl, "Memilih tab 'Disetujui'...");
-          await sleep(1400);
+          await sleep(800);
         }
 
         const initialTotal = getApprovedCountFromTab();
@@ -419,23 +428,23 @@
 
         while (!shouldStop && safetyLoops-- > 0) {
           if (hasProcessingBanner()) {
-            appendLog(logEl, "Menunggu banner 'sedang diproses' selesai...");
-            await sleep(2500);
+            await sleep(900);
             continue;
           }
 
           const remaining = getApprovedCountFromTab();
           if (remaining === 0) {
-            setProgress(estimatedTotal || 1, estimatedTotal || 1, "Selesai (0 tersisa)!");
-            appendLog(logEl, "Semua produk Disetujui telah ditarik.");
+            const elapsed = formatDuration(Date.now() - startedAt);
+            setProgress(estimatedTotal || 1, estimatedTotal || 1, `Selesai (${elapsed})!`);
+            appendLog(logEl, `Semua produk Disetujui ditarik dalam ${elapsed}.`);
             break;
           }
 
-          const rowCount = await waitForCondition(() => (countRows() > 0 ? countRows() : null), 7000, 300);
+          const rowCount = await waitForCondition(() => (countRows() > 0 ? countRows() : null), 3500, 150);
           if (!rowCount) {
             consecutiveErrors += 1;
-            appendLog(logEl, `Baris belum muncul (retry ${consecutiveErrors}/${maxRetries})...`);
-            await sleep(delayMs);
+            appendLog(logEl, `Baris belum siap (retry ${consecutiveErrors}/${maxRetries})...`);
+            await sleep(800);
             if (consecutiveErrors >= maxRetries) break;
             continue;
           }
@@ -444,33 +453,31 @@
           if (!selectAllEl) {
             consecutiveErrors += 1;
             appendLog(logEl, `Checkbox Select All belum siap (retry ${consecutiveErrors}/${maxRetries})...`);
-            await sleep(delayMs);
+            await sleep(800);
             if (consecutiveErrors >= maxRetries) break;
             continue;
           }
 
           fireClick(selectAllEl);
-          await sleep(650);
 
           const withdrawBtn = await waitForCondition(
             () => {
               const btn = findButtonByText(/Penarikan\s+Massal/i);
               return btn && !btn.disabled && btn.getAttribute("aria-disabled") !== "true" ? btn : null;
             },
-            5000,
-            250
+            2500,
+            150
           );
 
           if (!withdrawBtn) {
             consecutiveErrors += 1;
             appendLog(logEl, `Tombol 'Penarikan Massal' belum aktif (retry ${consecutiveErrors}/${maxRetries})...`);
-            await sleep(delayMs);
+            await sleep(800);
             if (consecutiveErrors >= maxRetries) break;
             continue;
           }
 
           fireClick(withdrawBtn);
-          await sleep(750);
 
           const confirmBtn = await waitForCondition(() => {
             const modals = Array.from(pageDoc.querySelectorAll('[role="dialog"], .arco-modal, .theme-arco-modal'));
@@ -480,12 +487,18 @@
               if (ok) return ok;
             }
             return findButtonByText(/^Oke$/i);
-          }, 5000, 250);
+          }, 2600, 150);
 
           if (!confirmBtn) {
+            if (hasProcessingBanner()) {
+              appendLog(logEl, "Batch tampaknya sudah masuk antrean, lanjut...");
+              consecutiveErrors = 0;
+              await sleep(1000);
+              continue;
+            }
             consecutiveErrors += 1;
             appendLog(logEl, `Modal 'Oke' tidak muncul (retry ${consecutiveErrors}/${maxRetries})...`);
-            await sleep(delayMs);
+            await sleep(700);
             if (consecutiveErrors >= maxRetries) break;
             continue;
           }
@@ -498,15 +511,16 @@
             estimatedTotal > 0 && remaining !== null
               ? Math.max(0, estimatedTotal - Math.max(0, remaining - rowCount))
               : withdrawnBatch;
+          const elapsed = formatDuration(Date.now() - startedAt);
 
           setProgress(
             estimatedTotal > 0 ? doneCount : withdrawnBatch,
             estimatedTotal > 0 ? estimatedTotal : withdrawnBatch + 1,
-            `Batch #${withdrawnBatch} terkirim · jeda ${delayMs}ms`
+            `Batch #${withdrawnBatch} OK · ${elapsed}`
           );
           appendLog(logEl, `Batch #${withdrawnBatch} OK (${rowCount} baris).`);
 
-          await sleep(delayMs);
+          await sleep(minDelayMs);
         }
 
         if (shouldStop) appendLog(logEl, "Dihentikan oleh pengguna.");
