@@ -1,5 +1,5 @@
 // ==UserScript==
-// @name         DISPON TikTok Campaign Withdraw
+// @name         DISPON TikTok Campaign Update
 // @namespace    https://seller-id.tokopedia.com/
 // @version      1.0
 // @description  Auto withdraw semua produk status Disetujui dari Campaign TikTok/Tokopedia · made by catja
@@ -9,6 +9,8 @@
 // @grant        GM_registerMenuCommand
 // @grant        unsafeWindow
 // @run-at       document-end
+// @updateURL    https://raw.githubusercontent.com/caetja/Dispon-Tools/main/dispon-tiktok-campaign-update.user.js
+// @downloadURL  https://raw.githubusercontent.com/caetja/Dispon-Tools/main/dispon-tiktok-campaign-update.user.js
 // ==/UserScript==
 
 (function () {
@@ -22,7 +24,6 @@
   let isRunning = false;
   let shouldStop = false;
 
-  // --- CSS UI (Tema TikTok/Tokopedia Gelap-Teal senada dengan Seller Center) ---
   const css = `
     #dtc-backdrop {
       position: fixed;
@@ -202,7 +203,6 @@
     pageDoc.head.appendChild(st);
   }
 
-  // --- Helper Interaksi DOM ---
   function appendLog(logEl, msg) {
     logEl.classList.add("active");
     const ts = new Date().toLocaleTimeString("id-ID", { hour12: false });
@@ -256,8 +256,7 @@
 
   function countRowCheckboxes() {
     const rows = pageDoc.querySelectorAll("table tbody tr");
-    if (rows.length > 0) return rows.length;
-    return 0;
+    return rows.length > 0 ? rows.length : 0;
   }
 
   async function waitForCondition(fn, timeoutMs = 6000, intervalMs = 250) {
@@ -270,7 +269,6 @@
     return null;
   }
 
-  // --- UI Modal ---
   function initUi() {
     if (!pageDoc.body || pageDoc.getElementById("dtc-backdrop")) return;
 
@@ -368,7 +366,6 @@
       const delayMs = Math.max(1000, Number(delayInput.value) || 2500);
 
       try {
-        // 1. Pindah ke tab Disetujui
         const approvedTab = findApprovedTab();
         if (approvedTab) {
           approvedTab.click();
@@ -404,7 +401,6 @@
             break;
           }
 
-          // 2. Select All
           const selectAllEl = getSelectAllCheckbox();
           if (!selectAllEl) {
             appendLog(logEl, "Gagal menemukan checkbox 'Select All'. Berhenti.");
@@ -414,7 +410,6 @@
           selectAllEl.click();
           await sleep(500);
 
-          // 3. Klik tombol "Penarikan Massal"
           const withdrawBtn = await waitForCondition(
             () => {
               const btn = findButtonByText(/Penarikan\s+Massal/i);
@@ -431,7 +426,6 @@
           withdrawBtn.click();
           await sleep(600);
 
-          // 4. Klik tombol konfirmasi "Oke" di modal pop-up
           const confirmBtn = await waitForCondition(() => {
             const modals = Array.from(pageDoc.querySelectorAll('[role="dialog"], .arco-modal, .theme-arco-modal'));
             for (const m of modals) {
