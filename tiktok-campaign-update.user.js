@@ -1,16 +1,16 @@
 // ==UserScript==
 // @name         DISPON TikTok Campaign Update
 // @namespace    https://seller-id.tokopedia.com/
-// @version      1.0
-// @description  Auto withdraw semua produk status Disetujui dari Campaign TikTok/Tokopedia · made by catja
+// @version      1.1
+// @description  Auto withdraw semua produk status Disetujui (100/halaman + auto-retry) · made by catja
 // @author       catja
 // @match        *://seller-id.tokopedia.com/promotion/campaign/detail/*
 // @grant        GM_addStyle
 // @grant        GM_registerMenuCommand
 // @grant        unsafeWindow
 // @run-at       document-end
-// @updateURL    https://raw.githubusercontent.com/caetja/Dispon-Tools/refs/heads/main/tiktok-campaign-update.user.js
-// @downloadURL  https://raw.githubusercontent.com/caetja/Dispon-Tools/refs/heads/main/tiktok-campaign-update.user.js
+// @updateURL    https://raw.githubusercontent.com/caetja/Dispon-Tools/main/dispon-tiktok-campaign-update.user.js
+// @downloadURL  https://raw.githubusercontent.com/caetja/Dispon-Tools/main/dispon-tiktok-campaign-update.user.js
 // ==/UserScript==
 
 (function () {
@@ -41,7 +41,7 @@
 
     #dtc-modal {
       width: 100%;
-      max-width: 520px;
+      max-width: 540px;
       background: #ffffff;
       color: #1e293b;
       border-radius: 14px;
@@ -100,13 +100,13 @@
       display: flex;
       gap: 10px;
       align-items: center;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
       font-size: 12px;
     }
     .dtc-field-row label {
       font-weight: 700;
       color: #334155;
-      min-width: 110px;
+      min-width: 145px;
     }
     .dtc-input {
       flex: 1;
@@ -158,7 +158,7 @@
       padding: 9px 11px;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 11px;
-      max-height: 140px;
+      max-height: 155px;
       overflow-y: auto;
       line-height: 1.5;
       margin-bottom: 14px;
@@ -243,23 +243,14 @@
       const wrapper = thead.querySelector('[role="checkbox"], .arco-checkbox, .theme-arco-checkbox');
       if (wrapper) return wrapper;
     }
-    const label = Array.from(pageDoc.querySelectorAll("th, div, span")).find((el) => {
-      if (el.closest("#dtc-backdrop")) return false;
-      const t = (el.textContent || "").trim();
-      return /^Nama Produk$/i.test(t) && el.offsetParent !== null;
-    });
-    if (label && label.parentElement) {
-      return label.parentElement.querySelector('input[type="checkbox"], [role="checkbox"], .arco-checkbox');
-    }
     return null;
   }
 
-  function countRowCheckboxes() {
-    const rows = pageDoc.querySelectorAll("table tbody tr");
-    return rows.length > 0 ? rows.length : 0;
+  function countRows() {
+    return pageDoc.querySelectorAll("table tbody tr").length;
   }
 
-  async function waitForCondition(fn, timeoutMs = 6000, intervalMs = 250) {
+  async function waitForCondition(fn, timeoutMs = 8000, intervalMs = 250) {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
       const res = fn();
@@ -267,6 +258,38 @@
       await sleep(intervalMs);
     }
     return null;
+  }
+
+  async function ensurePageSize100(logEl) {
+    const triggers = Array.from(pageDoc.querySelectorAll("div, span, button")).filter((el) => {
+      if (el.closest("#dtc-backdrop")) return false;
+      const t = (el.textContent || "").trim();
+      return /^(20|30|40|50|100)\s*\/\s*halaman$/i.test(t) && el.offsetParent !== null;
+    });
+
+    const current = triggers[0];
+    if (!current) return;
+    if (/^100\s*\/\s*halaman$/i.test((current.textContent || "").trim())) {
+      appendLog(logEl, "Ukuran halaman sudah 100/halaman.");
+      return;
+    }
+
+    current.click();
+    await sleep(450);
+
+    const opt100 = Array.from(pageDoc.querySelectorAll("li, div, span, option")).find((el) => {
+      if (el.closest("#dtc-backdrop")) return false;
+      const t = (el.textContent || "").trim();
+      return /^100\s*\/\s*halaman$/i.test(t) && el.offsetParent !== null;
+    });
+
+    if (opt100) {
+      opt100.click();
+      appendLog(logEl, "Mengubah ukuran halaman ke 100/halaman...");
+      await sleep(2200);
+    } else {
+      pageDoc.body.click();
+    }
   }
 
   function initUi() {
@@ -284,13 +307,18 @@
           </div>
 
           <div class="dtc-info-box">
-            <strong>Fungsi 1 — Auto Withdraw Semua PID "Disetujui"</strong><br/>
-            Script otomatis pindah ke tab <b>Disetujui</b>, mencentang <b>Select All</b>, mengklik <b>Penarikan Massal → Oke</b>, lalu mengulang otomatis sampai semua halaman habis.
+            <strong>Fungsi 1 — Auto Withdraw 100/Halaman + Auto-Retry</strong><br/>
+            Otomatis set ke <b>100/halaman</b>, centang <b>Select All</b>, klik <b>Penarikan Massal → Oke</b>, dan *retry* jika tabel masih memuat ulang.
           </div>
 
           <div class="dtc-field-row">
             <label for="dtc-delay">Jeda per batch (ms)</label>
-            <input id="dtc-delay" class="dtc-input" type="number" min="1000" step="500" value="2500" />
+            <input id="dtc-delay" class="dtc-input" type="number" min="2000" step="500" value="3500" />
+          </div>
+
+          <div class="dtc-field-row">
+            <label for="dtc-retries">Max retry per batch</label>
+            <input id="dtc-retries" class="dtc-input" type="number" min="1" max="15" value="6" />
           </div>
 
           <div id="dtc-progress-wrap" class="dtc-progress-wrap">
@@ -318,6 +346,7 @@
     const backdrop = pageDoc.getElementById("dtc-backdrop");
     const closeBtn = pageDoc.getElementById("dtc-close");
     const delayInput = pageDoc.getElementById("dtc-delay");
+    const retriesInput = pageDoc.getElementById("dtc-retries");
     const progressWrap = pageDoc.getElementById("dtc-progress-wrap");
     const progressLabel = pageDoc.getElementById("dtc-progress-label");
     const progressPct = pageDoc.getElementById("dtc-progress-pct");
@@ -339,9 +368,7 @@
     }
 
     function closeModal() {
-      if (isRunning) {
-        shouldStop = true;
-      }
+      if (isRunning) shouldStop = true;
       backdrop.classList.remove("active");
     }
 
@@ -352,7 +379,7 @@
 
     stopBtn.addEventListener("click", () => {
       shouldStop = true;
-      appendLog(logEl, "Perintah berhenti diterima, menunggu batch aktif selesai...");
+      appendLog(logEl, "Perintah berhenti diterima...");
     });
 
     startBtn.addEventListener("click", async () => {
@@ -363,68 +390,82 @@
       startBtn.disabled = true;
       stopBtn.style.display = "block";
 
-      const delayMs = Math.max(1000, Number(delayInput.value) || 2500);
+      const delayMs = Math.max(2000, Number(delayInput.value) || 3500);
+      const maxRetries = Math.max(1, Math.min(15, Number(retriesInput.value) || 6));
 
       try {
         const approvedTab = findApprovedTab();
         if (approvedTab) {
           approvedTab.click();
           appendLog(logEl, "Memilih tab 'Disetujui'...");
-          await sleep(1200);
+          await sleep(1400);
         }
+
+        await ensurePageSize100(logEl);
 
         const initialTotal = getApprovedCountFromTab();
         const estimatedTotal = initialTotal && initialTotal > 0 ? initialTotal : 0;
-        let withdrawnBatch = 0;
-
         if (initialTotal === 0) {
           setProgress(1, 1, "Tidak ada produk di tab Disetujui (0).");
-          appendLog(logEl, "Selesai: Tab Disetujui sudah kosong (0 produk).");
+          appendLog(logEl, "Selesai: Tab Disetujui sudah kosong.");
           return;
         }
 
-        appendLog(logEl, `Terdeteksi ${estimatedTotal || "beberapa"} produk status Disetujui.`);
+        appendLog(logEl, `Terdeteksi ${estimatedTotal || "beberapa"} produk Disetujui.`);
         setProgress(0, estimatedTotal || 1, "Memulai penarikan massal...");
 
-        let maxSafetyLoops = 50;
-        while (!shouldStop && maxSafetyLoops-- > 0) {
+        let withdrawnBatch = 0;
+        let consecutiveErrors = 0;
+        let safetyLoops = 120;
+
+        while (!shouldStop && safetyLoops-- > 0) {
           const remaining = getApprovedCountFromTab();
           if (remaining === 0) {
-            appendLog(logEl, "Semua produk Disetujui telah ditarik (0 tersisa).");
             setProgress(estimatedTotal || 1, estimatedTotal || 1, "Selesai (0 tersisa)!");
+            appendLog(logEl, "Semua produk Disetujui telah ditarik.");
             break;
           }
 
-          const rowCount = countRowCheckboxes();
-          if (rowCount === 0) {
-            appendLog(logEl, "Tidak ada baris produk di halaman ini. Berhenti.");
-            break;
+          const rowCount = await waitForCondition(() => (countRows() > 0 ? countRows() : null), 7000, 300);
+          if (!rowCount) {
+            consecutiveErrors += 1;
+            appendLog(logEl, `Baris belum muncul (retry ${consecutiveErrors}/${maxRetries})...`);
+            await sleep(delayMs);
+            if (consecutiveErrors >= maxRetries) break;
+            continue;
           }
 
           const selectAllEl = getSelectAllCheckbox();
           if (!selectAllEl) {
-            appendLog(logEl, "Gagal menemukan checkbox 'Select All'. Berhenti.");
-            break;
+            consecutiveErrors += 1;
+            appendLog(logEl, `Checkbox Select All belum siap (retry ${consecutiveErrors}/${maxRetries})...`);
+            await sleep(delayMs);
+            if (consecutiveErrors >= maxRetries) break;
+            continue;
           }
 
           selectAllEl.click();
-          await sleep(500);
+          await sleep(600);
 
           const withdrawBtn = await waitForCondition(
             () => {
               const btn = findButtonByText(/Penarikan\s+Massal/i);
               return btn && !btn.disabled && btn.getAttribute("aria-disabled") !== "true" ? btn : null;
             },
-            4000
+            5000,
+            250
           );
 
           if (!withdrawBtn) {
-            appendLog(logEl, "Tombol 'Penarikan Massal' tidak aktif/ditemukan. Coba ulang...");
-            break;
+            consecutiveErrors += 1;
+            appendLog(logEl, `Tombol 'Penarikan Massal' belum aktif (retry ${consecutiveErrors}/${maxRetries})...`);
+            await sleep(delayMs);
+            if (consecutiveErrors >= maxRetries) break;
+            continue;
           }
 
           withdrawBtn.click();
-          await sleep(600);
+          await sleep(700);
 
           const confirmBtn = await waitForCondition(() => {
             const modals = Array.from(pageDoc.querySelectorAll('[role="dialog"], .arco-modal, .theme-arco-modal'));
@@ -434,14 +475,18 @@
               if (ok) return ok;
             }
             return findButtonByText(/^Oke$/i);
-          }, 5000);
+          }, 5000, 250);
 
           if (!confirmBtn) {
-            appendLog(logEl, "Tombol konfirmasi 'Oke' tidak muncul. Berhenti.");
-            break;
+            consecutiveErrors += 1;
+            appendLog(logEl, `Modal 'Oke' tidak muncul (retry ${consecutiveErrors}/${maxRetries})...`);
+            await sleep(delayMs);
+            if (consecutiveErrors >= maxRetries) break;
+            continue;
           }
 
           confirmBtn.click();
+          consecutiveErrors = 0;
           withdrawnBatch += 1;
 
           const doneCount =
@@ -452,16 +497,14 @@
           setProgress(
             estimatedTotal > 0 ? doneCount : withdrawnBatch,
             estimatedTotal > 0 ? estimatedTotal : withdrawnBatch + 1,
-            `Batch #${withdrawnBatch} terkirim · menunggu refresh...`
+            `Batch #${withdrawnBatch} terkirim · jeda ${delayMs}ms`
           );
-          appendLog(logEl, `Batch #${withdrawnBatch} dikonfirmasi (${rowCount} baris). Menunggu ${delayMs}ms...`);
+          appendLog(logEl, `Batch #${withdrawnBatch} OK (${rowCount} baris).`);
 
           await sleep(delayMs);
         }
 
-        if (shouldStop) {
-          appendLog(logEl, "Proses dihentikan oleh pengguna.");
-        }
+        if (shouldStop) appendLog(logEl, "Dihentikan oleh pengguna.");
       } catch (err) {
         appendLog(logEl, `Error: ${err.message}`);
       } finally {
