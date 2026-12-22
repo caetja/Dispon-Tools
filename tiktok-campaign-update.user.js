@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         DISPON TikTok Campaign Update
 // @namespace    https://seller-id.tokopedia.com/
-// @version      1.3
-// @description  Auto withdraw semua produk status Disetujui (force 100/halaman + tunggu proses selesai) · made by catja
+// @version      1.5
+// @description  Auto withdraw semua produk status Disetujui (mode 20/halaman + auto-retry) · made by catja
 // @author       catja
 // @match        *://seller-id.tokopedia.com/promotion/campaign/detail/*
 // @grant        GM_addStyle
@@ -276,75 +276,6 @@
     return null;
   }
 
-  function findPageSizeTrigger() {
-    const triggers = Array.from(pageDoc.querySelectorAll("div, span, button")).filter((el) => {
-      if (el.closest("#dtc-backdrop")) return false;
-      const t = (el.textContent || "").trim();
-      return /^(10|20|30|40|50|100)\s*\/\s*halaman$/i.test(t) && el.children.length <= 2 && el.offsetParent !== null;
-    });
-    return triggers[0] || null;
-  }
-
-  function findOption100() {
-    const candidates = Array.from(pageDoc.querySelectorAll("li, div, span, option, [role='option']"));
-    return candidates.find((el) => {
-      if (el.closest("#dtc-backdrop")) return false;
-      const t = (el.textContent || "").trim();
-      const isMatch = /^100\s*\/\s*halaman$/i.test(t) && el.children.length <= 2 && el.offsetParent !== null;
-      if (!isMatch) return false;
-      // Hindari memilih trigger utama yang sudah ada di bawah tabel kalau bukan item dropdown terbuka
-      const inDropdown = Boolean(
-        el.closest(".arco-select-popup, .theme-arco-select-popup, .arco-dropdown, [role='listbox'], ul")
-      );
-      return inDropdown || el.tagName === "LI" || el.tagName === "OPTION";
-    });
-  }
-
-  async function forcePageSize100(logEl) {
-    const prevRows = countRows();
-    for (let attempt = 1; attempt <= 4; attempt++) {
-      const trigger = findPageSizeTrigger();
-      if (!trigger) {
-        await sleep(500);
-        continue;
-      }
-
-      const txt = (trigger.textContent || "").trim();
-      if (/^100\s*\/\s*halaman$/i.test(txt) && countRows() > 20) {
-        return true;
-      }
-
-      trigger.scrollIntoView({ block: "center" });
-      fireClick(trigger);
-      await sleep(550);
-
-      const opt100 = findOption100();
-      if (opt100) {
-        fireClick(opt100);
-        appendLog(logEl, `Memaksa 100/halaman (percobaan ${attempt})...`);
-
-        const updated = await waitForCondition(() => {
-          const cur = findPageSizeTrigger();
-          const curTxt = cur ? (cur.textContent || "").trim() : "";
-          const rows = countRows();
-          return /^100\s*\/\s*halaman$/i.test(curTxt) && (rows > prevRows || rows >= 25);
-        }, 8000, 350);
-
-        if (updated) {
-          await sleep(1000);
-          appendLog(logEl, `Aktif 100/halaman (${countRows()} baris).`);
-          return true;
-        }
-      } else {
-        fireClick(pageDoc.body);
-      }
-      await sleep(700);
-    }
-
-    appendLog(logEl, "Peringatan: gagal memastikan 100/halaman, lanjut dengan ukuran aktif.");
-    return false;
-  }
-
   function initUi() {
     if (!pageDoc.body || pageDoc.getElementById("dtc-backdrop")) return;
 
@@ -353,20 +284,20 @@
         <div id="dtc-modal">
           <div class="dtc-header">
             <div>
-              <div class="dtc-title">DISPON TikTok Campaign Withdraw</div>
+              <div class="dtc-title">DISPON TikTok Campaign Update</div>
               <span class="dtc-creator">✦ made by catja</span>
             </div>
             <button id="dtc-close" class="dtc-close" type="button">Tutup</button>
           </div>
 
           <div class="dtc-info-box">
-            <strong>Fungsi 1 — Auto Withdraw Force 100/Halaman</strong><br/>
-            Selalu memaksa <b>100/halaman</b> sebelum tarik massal, menunggu banner proses selesai, centang <b>Select All</b>, klik <b>Penarikan Massal → Oke</b>.
+            <strong>Fungsi 1 — Auto Withdraw Semua PID "Disetujui"</strong><br/>
+            Jalan per batch sesuai tampilan halaman (20/halaman), tunggu banner proses selesai, centang <b>Select All</b>, klik <b>Penarikan Massal → Oke</b>.
           </div>
 
           <div class="dtc-field-row">
             <label for="dtc-delay">Jeda per batch (ms)</label>
-            <input id="dtc-delay" class="dtc-input" type="number" min="2500" step="500" value="4000" />
+            <input id="dtc-delay" class="dtc-input" type="number" min="2500" step="500" value="3500" />
           </div>
 
           <div class="dtc-field-row">
@@ -408,6 +339,19 @@
     const startBtn = pageDoc.getElementById("dtc-start-btn");
     const stopBtn = pageDoc.getElementById("dtc-stop-btn");
 
+    function resetUiState() {
+      isRunning = false;
+      shouldStop = false;
+      progressWrap.classList.remove("active");
+      progressFill.style.width = "0%";
+      progressPct.textContent = "0%";
+      progressLabel.textContent = "Menyiapkan...";
+      logEl.innerHTML = "";
+      logEl.classList.remove("active");
+      startBtn.disabled = false;
+      stopBtn.style.display = "none";
+    }
+
     function setProgress(done, total, label) {
       progressWrap.classList.add("active");
       const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
@@ -417,12 +361,16 @@
     }
 
     function openModal() {
+      if (!isRunning) resetUiState();
       backdrop.classList.add("active");
     }
 
     function closeModal() {
       if (isRunning) shouldStop = true;
       backdrop.classList.remove("active");
+      setTimeout(() => {
+        if (!isRunning) resetUiState();
+      }, 150);
     }
 
     closeBtn.addEventListener("click", closeModal);
@@ -437,13 +385,13 @@
 
     startBtn.addEventListener("click", async () => {
       if (isRunning) return;
+      resetUiState();
       isRunning = true;
       shouldStop = false;
-      logEl.innerHTML = "";
       startBtn.disabled = true;
       stopBtn.style.display = "block";
 
-      const delayMs = Math.max(2500, Number(delayInput.value) || 4000);
+      const delayMs = Math.max(2500, Number(delayInput.value) || 3500);
       const maxRetries = Math.max(1, Math.min(15, Number(retriesInput.value) || 8));
 
       try {
@@ -453,8 +401,6 @@
           appendLog(logEl, "Memilih tab 'Disetujui'...");
           await sleep(1400);
         }
-
-        await forcePageSize100(logEl);
 
         const initialTotal = getApprovedCountFromTab();
         const estimatedTotal = initialTotal && initialTotal > 0 ? initialTotal : 0;
@@ -469,7 +415,7 @@
 
         let withdrawnBatch = 0;
         let consecutiveErrors = 0;
-        let safetyLoops = 120;
+        let safetyLoops = 300;
 
         while (!shouldStop && safetyLoops-- > 0) {
           if (hasProcessingBanner()) {
@@ -483,10 +429,6 @@
             setProgress(estimatedTotal || 1, estimatedTotal || 1, "Selesai (0 tersisa)!");
             appendLog(logEl, "Semua produk Disetujui telah ditarik.");
             break;
-          }
-
-          if (remaining !== null && remaining > 20 && countRows() <= 20) {
-            await forcePageSize100(logEl);
           }
 
           const rowCount = await waitForCondition(() => (countRows() > 0 ? countRows() : null), 7000, 300);
@@ -589,7 +531,7 @@
     });
 
     if (typeof GM_registerMenuCommand === "function") {
-      GM_registerMenuCommand("Buka DISPON TikTok Campaign Withdraw", openModal);
+      GM_registerMenuCommand("Buka DISPON TikTok Campaign Update", openModal);
     }
   }
 
