@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         DISPON TikTok Campaign Update
 // @namespace    https://seller-id.tokopedia.com/
-// @version      1.1
-// @description  Auto withdraw semua produk status Disetujui (100/halaman + auto-retry) · made by catja
+// @version      1.3
+// @description  Auto withdraw semua produk status Disetujui (force 100/halaman + tunggu proses selesai) · made by catja
 // @author       catja
 // @match        *://seller-id.tokopedia.com/promotion/campaign/detail/*
 // @grant        GM_addStyle
@@ -158,7 +158,7 @@
       padding: 9px 11px;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 11px;
-      max-height: 155px;
+      max-height: 165px;
       overflow-y: auto;
       line-height: 1.5;
       margin-bottom: 14px;
@@ -210,6 +210,13 @@
     logEl.scrollTop = logEl.scrollHeight;
   }
 
+  function fireClick(el) {
+    if (!el) return;
+    ["pointerdown", "mousedown", "mouseup", "click"].forEach((type) => {
+      el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: pageWin }));
+    });
+  }
+
   function findButtonByText(textRegex, root = pageDoc) {
     const btns = Array.from(root.querySelectorAll("button, [role='button']"));
     return btns.find((el) => {
@@ -250,6 +257,15 @@
     return pageDoc.querySelectorAll("table tbody tr").length;
   }
 
+  function hasProcessingBanner() {
+    const els = Array.from(pageDoc.querySelectorAll("div, span, p"));
+    return els.some((el) => {
+      if (el.closest("#dtc-backdrop")) return false;
+      const t = (el.textContent || "").trim();
+      return /sedang diproses|jangan mengajukan permintaan/i.test(t) && el.offsetParent !== null;
+    });
+  }
+
   async function waitForCondition(fn, timeoutMs = 8000, intervalMs = 250) {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
@@ -260,36 +276,73 @@
     return null;
   }
 
-  async function ensurePageSize100(logEl) {
+  function findPageSizeTrigger() {
     const triggers = Array.from(pageDoc.querySelectorAll("div, span, button")).filter((el) => {
       if (el.closest("#dtc-backdrop")) return false;
       const t = (el.textContent || "").trim();
-      return /^(20|30|40|50|100)\s*\/\s*halaman$/i.test(t) && el.offsetParent !== null;
+      return /^(10|20|30|40|50|100)\s*\/\s*halaman$/i.test(t) && el.children.length <= 2 && el.offsetParent !== null;
     });
+    return triggers[0] || null;
+  }
 
-    const current = triggers[0];
-    if (!current) return;
-    if (/^100\s*\/\s*halaman$/i.test((current.textContent || "").trim())) {
-      appendLog(logEl, "Ukuran halaman sudah 100/halaman.");
-      return;
-    }
-
-    current.click();
-    await sleep(450);
-
-    const opt100 = Array.from(pageDoc.querySelectorAll("li, div, span, option")).find((el) => {
+  function findOption100() {
+    const candidates = Array.from(pageDoc.querySelectorAll("li, div, span, option, [role='option']"));
+    return candidates.find((el) => {
       if (el.closest("#dtc-backdrop")) return false;
       const t = (el.textContent || "").trim();
-      return /^100\s*\/\s*halaman$/i.test(t) && el.offsetParent !== null;
+      const isMatch = /^100\s*\/\s*halaman$/i.test(t) && el.children.length <= 2 && el.offsetParent !== null;
+      if (!isMatch) return false;
+      // Hindari memilih trigger utama yang sudah ada di bawah tabel kalau bukan item dropdown terbuka
+      const inDropdown = Boolean(
+        el.closest(".arco-select-popup, .theme-arco-select-popup, .arco-dropdown, [role='listbox'], ul")
+      );
+      return inDropdown || el.tagName === "LI" || el.tagName === "OPTION";
     });
+  }
 
-    if (opt100) {
-      opt100.click();
-      appendLog(logEl, "Mengubah ukuran halaman ke 100/halaman...");
-      await sleep(2200);
-    } else {
-      pageDoc.body.click();
+  async function forcePageSize100(logEl) {
+    const prevRows = countRows();
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      const trigger = findPageSizeTrigger();
+      if (!trigger) {
+        await sleep(500);
+        continue;
+      }
+
+      const txt = (trigger.textContent || "").trim();
+      if (/^100\s*\/\s*halaman$/i.test(txt) && countRows() > 20) {
+        return true;
+      }
+
+      trigger.scrollIntoView({ block: "center" });
+      fireClick(trigger);
+      await sleep(550);
+
+      const opt100 = findOption100();
+      if (opt100) {
+        fireClick(opt100);
+        appendLog(logEl, `Memaksa 100/halaman (percobaan ${attempt})...`);
+
+        const updated = await waitForCondition(() => {
+          const cur = findPageSizeTrigger();
+          const curTxt = cur ? (cur.textContent || "").trim() : "";
+          const rows = countRows();
+          return /^100\s*\/\s*halaman$/i.test(curTxt) && (rows > prevRows || rows >= 25);
+        }, 8000, 350);
+
+        if (updated) {
+          await sleep(1000);
+          appendLog(logEl, `Aktif 100/halaman (${countRows()} baris).`);
+          return true;
+        }
+      } else {
+        fireClick(pageDoc.body);
+      }
+      await sleep(700);
     }
+
+    appendLog(logEl, "Peringatan: gagal memastikan 100/halaman, lanjut dengan ukuran aktif.");
+    return false;
   }
 
   function initUi() {
@@ -307,18 +360,18 @@
           </div>
 
           <div class="dtc-info-box">
-            <strong>Fungsi 1 — Auto Withdraw 100/Halaman + Auto-Retry</strong><br/>
-            Otomatis set ke <b>100/halaman</b>, centang <b>Select All</b>, klik <b>Penarikan Massal → Oke</b>, dan *retry* jika tabel masih memuat ulang.
+            <strong>Fungsi 1 — Auto Withdraw Force 100/Halaman</strong><br/>
+            Selalu memaksa <b>100/halaman</b> sebelum tarik massal, menunggu banner proses selesai, centang <b>Select All</b>, klik <b>Penarikan Massal → Oke</b>.
           </div>
 
           <div class="dtc-field-row">
             <label for="dtc-delay">Jeda per batch (ms)</label>
-            <input id="dtc-delay" class="dtc-input" type="number" min="2000" step="500" value="3500" />
+            <input id="dtc-delay" class="dtc-input" type="number" min="2500" step="500" value="4000" />
           </div>
 
           <div class="dtc-field-row">
             <label for="dtc-retries">Max retry per batch</label>
-            <input id="dtc-retries" class="dtc-input" type="number" min="1" max="15" value="6" />
+            <input id="dtc-retries" class="dtc-input" type="number" min="1" max="15" value="8" />
           </div>
 
           <div id="dtc-progress-wrap" class="dtc-progress-wrap">
@@ -390,18 +443,18 @@
       startBtn.disabled = true;
       stopBtn.style.display = "block";
 
-      const delayMs = Math.max(2000, Number(delayInput.value) || 3500);
-      const maxRetries = Math.max(1, Math.min(15, Number(retriesInput.value) || 6));
+      const delayMs = Math.max(2500, Number(delayInput.value) || 4000);
+      const maxRetries = Math.max(1, Math.min(15, Number(retriesInput.value) || 8));
 
       try {
         const approvedTab = findApprovedTab();
         if (approvedTab) {
-          approvedTab.click();
+          fireClick(approvedTab);
           appendLog(logEl, "Memilih tab 'Disetujui'...");
           await sleep(1400);
         }
 
-        await ensurePageSize100(logEl);
+        await forcePageSize100(logEl);
 
         const initialTotal = getApprovedCountFromTab();
         const estimatedTotal = initialTotal && initialTotal > 0 ? initialTotal : 0;
@@ -419,11 +472,21 @@
         let safetyLoops = 120;
 
         while (!shouldStop && safetyLoops-- > 0) {
+          if (hasProcessingBanner()) {
+            appendLog(logEl, "Menunggu banner 'sedang diproses' selesai...");
+            await sleep(2500);
+            continue;
+          }
+
           const remaining = getApprovedCountFromTab();
           if (remaining === 0) {
             setProgress(estimatedTotal || 1, estimatedTotal || 1, "Selesai (0 tersisa)!");
             appendLog(logEl, "Semua produk Disetujui telah ditarik.");
             break;
+          }
+
+          if (remaining !== null && remaining > 20 && countRows() <= 20) {
+            await forcePageSize100(logEl);
           }
 
           const rowCount = await waitForCondition(() => (countRows() > 0 ? countRows() : null), 7000, 300);
@@ -444,8 +507,8 @@
             continue;
           }
 
-          selectAllEl.click();
-          await sleep(600);
+          fireClick(selectAllEl);
+          await sleep(650);
 
           const withdrawBtn = await waitForCondition(
             () => {
@@ -464,8 +527,8 @@
             continue;
           }
 
-          withdrawBtn.click();
-          await sleep(700);
+          fireClick(withdrawBtn);
+          await sleep(750);
 
           const confirmBtn = await waitForCondition(() => {
             const modals = Array.from(pageDoc.querySelectorAll('[role="dialog"], .arco-modal, .theme-arco-modal'));
@@ -485,7 +548,7 @@
             continue;
           }
 
-          confirmBtn.click();
+          fireClick(confirmBtn);
           consecutiveErrors = 0;
           withdrawnBatch += 1;
 
