@@ -9,8 +9,8 @@
 // @grant        GM_registerMenuCommand
 // @grant        unsafeWindow
 // @run-at       document-end
-// @updateURL    https://raw.githubusercontent.com/caetja/Dispon-Tools/main/dispon-tiktok-campaign-update.user.js
-// @downloadURL  https://raw.githubusercontent.com/caetja/Dispon-Tools/main/dispon-tiktok-campaign-update.user.js
+// @updateURL    https://raw.githubusercontent.com/caetja/Dispon-Tools/dispon-tiktok-campaign-update.user.js
+// @downloadURL  https://raw.githubusercontent.com/caetja/Dispon-Tools/dispon-tiktok-campaign-update.user.js
 // ==/UserScript==
 
 (function () {
